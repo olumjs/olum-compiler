@@ -787,6 +787,110 @@ check(
     parses(out),
 );
 
+check(
+  '"import" inside strings and names is not touched',
+  comp(
+    `<Badge />`,
+    `import Badge from "./Badge";\nimport { track } from "../utils/track";\nconst importBook = () => track("library_import");\nconst k = "import-epub-file";`,
+  ),
+  (out) =>
+    !out.includes("olum:toBeRemoved") &&
+    out.includes(`const importBook = () => track("library_import");`) &&
+    out.includes(`const k = "import-epub-file";`) &&
+    /import \{ track \} from "\.\.\/utils\/track\.js"/.test(out) &&
+    parses(out),
+);
+
+check(
+  "code after an import is kept when a block comment follows",
+  comp(
+    `<Badge />`,
+    `import Badge from "./Badge";\nconst importBook = 1; /* note */\nconst after = 2;`,
+  ),
+  (out) =>
+    out.includes("const importBook = 1; /* note */") &&
+    out.includes("const after = 2;") &&
+    parses(out),
+);
+
+check(
+  "import paths with regex characters are removed from the body",
+  comp(
+    `<Club /><Post />`,
+    `import Club from "./(main)/club/page";\nimport Post from "./[slug]/page";`,
+  ),
+  (out) => {
+    const body = out.slice(out.indexOf("export default"));
+    return (
+      /^import Club from "\.\/\(main\)\/club\/page\.js";$/m.test(out) &&
+      /^import Post from "\.\/\[slug\]\/page\.js";$/m.test(out) &&
+      !/import\s/.test(body.replace(/import __olumPkg[^;]*;/, "")) &&
+      parses(out)
+    );
+  },
+);
+
+check(
+  "a comment after an import on the same line goes with it (line numbers kept)",
+  `<script>\nimport A from "./A"; // the A\nimport "./x.css"; /* styles */\nconst marker = 1;\n</script>\n<A />`,
+  (out) =>
+    !out.includes("// the A") &&
+    !out.includes("/* styles */") &&
+    out.split("\n").findIndex((l) => l.includes("const marker = 1;")) === 3 &&
+    parses(out),
+);
+
+check(
+  "/* olum:toBeRemoved */ comments are removed, the same text in a string is not",
+  `<script>\n/* olum:toBeRemoved */\nconst s = "/* olum:toBeRemoved */";\nconst t = 1; /* olum:toBeRemoved note\n  over two lines */ const u = 2;\nconst marker = 1;\n</script>\n<div></div>`,
+  (out) =>
+    out.includes(`const s = "/* olum:toBeRemoved */";`) &&
+    (out.match(/olum:toBeRemoved/g) || []).length === 1 &&
+    /const t = 1;\s+const u = 2;/.test(out) &&
+    out.split("\n").findIndex((l) => l.includes("const marker = 1;")) === 5 &&
+    parses(out),
+);
+
+check(
+  "code on the same line after an import is kept",
+  comp(`<Badge />`, `import Badge from "./Badge"; const sameLine = 1;`),
+  (out) => out.includes("const sameLine = 1;") && parses(out),
+);
+
+check(
+  "multi-line and side-effect imports are removed and keep line numbers",
+  `<script>\nimport {\n  a,\n  b\n} from "./ab";\nimport "./side.css";\nconst marker = 1;\n</script>\n<div></div>`,
+  (out) =>
+    /^import \{ a, b \} from "\.\/ab\.js";$/m.test(out) &&
+    /^import "\.\/side\.css";?$/m.test(out) &&
+    out.split("\n").findIndex((l) => l.includes("const marker = 1;")) === 6 &&
+    parses(out),
+);
+
+{
+  const name = "a syntax error in <script> names the file";
+  let message = "";
+  try {
+    compile(`<script>\nconst = 1;\n</script>\n<div></div>`);
+  } catch (e) {
+    message = e.message;
+  }
+  if (message.startsWith("App.html: ")) {
+    passed++;
+    console.log("  " + PASS_ICON + " " + name);
+  } else {
+    recordFail(name);
+    console.log(
+      "  " +
+        FAIL_ICON +
+        " " +
+        red(name) +
+        dim("  (message: " + (message || "did not throw") + ")"),
+    );
+    console.log("      " + dim("↳ in " + currentSection));
+  }
+}
+
 section("§19 Unsupported prop syntax");
 
 check(
@@ -1755,7 +1859,7 @@ if (failed) {
   console.log("");
 }
 
-const EXPECTED_CHECKS = 152;
+const EXPECTED_CHECKS = 160;
 const total = passed + failed;
 if (total !== EXPECTED_CHECKS) {
   console.log(
