@@ -808,7 +808,8 @@ check(
     `import Badge from "./Badge";\nconst importBook = 1; /* note */\nconst after = 2;`,
   ),
   (out) =>
-    out.includes("const importBook = 1; /* note */") &&
+    out.includes("const importBook = 1;") &&
+    !out.includes("/* note */") &&
     out.includes("const after = 2;") &&
     parses(out),
 );
@@ -868,14 +869,20 @@ check(
 );
 
 {
-  const name = "a syntax error in <script> names the file";
+  const name =
+    "a syntax error in <script> names the file, the real line and a code frame";
   let message = "";
   try {
     compile(`<script>\nconst = 1;\n</script>\n<div></div>`);
   } catch (e) {
     message = e.message;
   }
-  if (message.startsWith("App.html: ")) {
+
+  if (
+    /at .*App\.html:2:7\n/.test(message) &&
+    message.includes("> 2 | const = 1;") &&
+    message.includes("^")
+  ) {
     passed++;
     console.log("  " + PASS_ICON + " " + name);
   } else {
@@ -1842,6 +1849,98 @@ checkFn(
 fs.rmSync(aliasRoot, { recursive: true, force: true });
 fs.rmSync(plainRoot, { recursive: true, force: true });
 
+section("§29 Comments are stripped before the AST step");
+
+const lineOf = (out, text) =>
+  out.split("\n").findIndex((l) => l.includes(text));
+
+check(
+  "js line, block and multi-line comments are removed; later lines keep their numbers",
+  `<script>\n// cmt_one\nconst a = 1; // cmt_two\n/* cmt_three */ const b = 2;\n/*\n  cmt_four\n  cmt_five\n*/\nconst marker = 3;\n</script>\n<div></div>`,
+  (out) =>
+    !out.includes("cmt_") &&
+    out.includes("const a = 1;") &&
+    out.includes("const b = 2;") &&
+    lineOf(out, "const marker = 3;") === 8 &&
+    parses(out),
+);
+
+check(
+  "comment-like text in strings, regex literals and template literals is kept",
+  `<script>\nconst url = "http://x.com/*a*/";\nconst re = /\\/\\/ not a comment/;\nconst tpl = \`// kept /* too */\`;\nconst c = 1; // gone\n</script>\n<div></div>`,
+  (out) =>
+    out.includes(`"http://x.com/*a*/"`) &&
+    out.includes("/\\/\\/ not a comment/") &&
+    out.includes("`// kept /* too */`") &&
+    !out.includes("// gone") &&
+    parses(out),
+);
+
+check(
+  "a block comment between tokens doesn't fuse them",
+  `<script>\nlet x = 1;\nconst t = typeof/**/x;\n</script>\n<div></div>`,
+  (out) => /typeof\s+x/.test(out) && !out.includes("typeofx") && parses(out),
+);
+
+check(
+  "commented-out onMount( / props() / params( are not rewritten",
+  `<script>\n// onMount(() => {})\n/* const { a } = props(); params() */\nconst ok = 1;\n</script>\n<div></div>`,
+  (out) =>
+    !out.includes("var mounted") &&
+    !out.includes("props(_storeKey)") &&
+    !out.includes('params("') &&
+    parses(out),
+);
+
+check(
+  "a script that doesn't parse still reports its syntax error (file named)",
+  `<div></div>`,
+  () => {
+    try {
+      compile(`<script>\n// fine\nconst = ;\n</script>\n<div></div>`);
+      return false;
+    } catch (e) {
+      return /App\.html/.test(e.message);
+    }
+  },
+);
+
+check(
+  "css comments are removed, a /* inside a string is kept",
+  `<script>const state = {};</script>\n<div></div>\n<style>\n/* top */\np { content: "/* x */"; /* inline */ color: red; }\n</style>`,
+  (out) =>
+    out.includes(`content: "/* x */"`) &&
+    !out.includes("top */") &&
+    !out.includes("inline */") &&
+    out.includes("color: red;") &&
+    parses(out),
+);
+
+check(
+  "a commented-out @keyframes doesn't rename a real animation reference",
+  `<script>const state = {};</script>\n<div></div>\n<style>\n/* @keyframes spin { to { opacity: 0 } } */\np { animation: spin 1s; }\n</style>`,
+  (out) =>
+    /animation: spin 1s/.test(out) &&
+    !/spin-App/.test(out) &&
+    !out.includes("@keyframes spin"),
+);
+
+check(
+  "html comments are removed from the template",
+  `<script>const state = {};</script>\n<div><!-- gone --><p>hi</p></div>`,
+  (out) => !out.includes("gone") && /<p>hi<\/p>/.test(tmpl(out)),
+);
+
+checkHead(
+  "a comment in <head> is removed; <!-- inside a JSON-LD script is data and stays",
+  `<head>\n  <!-- internal note -->\n  <title>T</title>\n  <script type="application/ld+json">{ "note": "<!-- keep -->" }</script>\n</head>\n<script>${STATE}</script>\n<main>x</main>`,
+  (out) =>
+    !headOf(out).includes("internal note") &&
+    headOf(out).includes("<title>T</title>") &&
+    headOf(out).includes("<!-- keep -->") &&
+    parses(out),
+);
+
 console.log("\n========================");
 const summary = `${passed} passed, ${failed} failed`;
 console.log((failed ? red(bold(summary)) : green(bold(summary))) + "\n");
@@ -1859,7 +1958,7 @@ if (failed) {
   console.log("");
 }
 
-const EXPECTED_CHECKS = 160;
+const EXPECTED_CHECKS = 169;
 const total = passed + failed;
 if (total !== EXPECTED_CHECKS) {
   console.log(
